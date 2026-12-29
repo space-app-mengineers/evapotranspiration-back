@@ -32,7 +32,7 @@ Evapotranspiration (ET) is calculated using following the energy balance equatio
 $$ET = \frac{R_n - G - H}{\lambda}$$
 
 Where:
-- **$R_n$** = Net radiation = $0.5 \frac{W}{m²}$
+- **$R_n$** = Net radiation
 - **$G$** = Soil heat flux
 - **$H$** = Sensible heat flux
 - **$\lambda$** = Latent heat of vaporization = $2.45 × 10⁶ \frac{J}{kg}$
@@ -81,34 +81,59 @@ Where:
 
 ### Running the FastAPI App
 
-
-1. Start the FastAPI server:
+1. Copy the settings and edit them:
 
     ```bash
-    uvicorn main:app --reload
+    cp .env.example .env
     ```
 
-    The `--reload` flag enables auto-restart on code changes during development.
+    | Variable | Meaning |
+    | --- | --- |
+    | `DEMO_MODE` | `true` serves synthetic data, without an Earth Engine account |
+    | `EE_PROJECT` | Google Cloud project registered for Earth Engine |
+    | `ET_MODEL` | `tseb` (default) or `energy_balance` |
+    | `CORS_ORIGINS` | Frontend URLs allowed to call the API, separated by commas |
 
-2. Access the FastAPI app at `http://127.0.0.1:8000`.
+2. For real data, log in once with `earthengine authenticate` and set
+   `DEMO_MODE=false` and `EE_PROJECT`.
 
-3. View the interactive API documentation:
+3. Start the server:
 
-    - Swagger UI: `http://127.0.0.1:8000/docs`
-    - Redoc: `http://127.0.0.1:8000/redoc`
+    ```bash
+    uvicorn main:app --reload --env-file .env
+    ```
 
-4. Available endpoints:
-    - `GET /` - Welcome message
-    - `GET /data` - Sample DataFrame response
-    - `GET /get-image/{lat}/{lon}` - Get satellite image at coordinates
-    - `GET /get-asd/` - Get ET image
-    - `GET /get-polygon-image/{x1}/{y1}/{x2}/{y2}/{x3}/{y3}/{x4}/{y4}` - Get image for polygon region
+4. Interactive documentation: `http://127.0.0.1:8000/docs`. Endpoints:
+    - `GET /crops` - Crops that can be analyzed
+    - `POST /analysis` - Monthly water use, crop need and heatmap of a field
+    - `GET /get-image/{lat}/{lon}` - Satellite picture around a point
+    - `GET /get-polygon-image/{x1}/{y1}/.../{x4}/{y4}` - Satellite picture of a field
+
+### Models
+
+- `tseb`: two-source energy balance from [geeet](https://github.com/kaust-halo/geeet).
+- `energy_balance`: the equation above, with surface temperature and NDVI from
+  Landsat 8/9 and weather from ERA5-Land.
+
+Earth Engine only prepares the inputs. The models run locally with numpy.
+
+What a crop needs is its FAO-56 crop coefficient (Kc) times the reference
+evapotranspiration. λ does not change between crops. Crop values and their
+sources are in `labkence/crops.py`; default planting months are assumptions, and the
+farmer can choose another one.
+
+### Tests
+
+```bash
+python -m pytest
+```
 
 ### Running the example Jupyter Notebook
 
-1. Start the Jupyter Notebook server:
+1. Install the notebook tools and start the server:
 
     ```bash
+    pip install notebook geemap folium matplotlib pillow ipywidgets
     jupyter notebook
     ```
 

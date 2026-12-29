@@ -1,58 +1,130 @@
-from fastapi import FastAPI, HTTPException
-from images_retriever import retriever
-from fastapi.responses import FileResponse
-import os
-import tempfile
+"""Labkence HTTP API."""
 
-app = FastAPI()
+import dataclasses
+import datetime
+import logging
 
-retriever.init_ee()
+import ee
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+import pydantic
+import requests
+
+from labkence import models, sources
+from labkence.analyzer import WaterUseAnalyzer
+from labkence.config import Settings
+from labkence.crops import CROPS
+from labkence.field import Field
+
+logger = logging.getLogger("uvicorn.error")
+settings = Settings.from_env()
+
+if settings.demo_mode:
+    source = sources.DemoSource()
+else:
+    ee.Initialize(project=settings.ee_project)
+    source = sources.EarthEngineSource(models.MODELS[settings.et_model]())
+analyzer = WaterUseAnalyzer(source)
+images = sources.SatelliteImageRetriever()
+
+app = FastAPI(title="Labkence")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+class Corner(pydantic.BaseModel):
+    """A corner of the field."""
+
+    lat: float = pydantic.Field(ge=-85, le=85)
+    lng: float = pydantic.Field(ge=-180, le=180)
+
+
+class AnalysisRequest(pydantic.BaseModel):
+    """What the farmer selected."""
+
+    corners: list[Corner]
+    crop: str
+    planting_month: int | None = pydantic.Field(None, ge=1, le=12)
+
+
+@app.exception_handler(ee.EEException)
+@app.exception_handler(requests.RequestException)
+def satellite_error(_: Request, error: Exception) -> JSONResponse:
+    """Hides provider errors from the client but keeps them in the log."""
+    logger.error("Satellite data request failed", exc_info=error)
+    return JSONResponse({"detail": "satellite_unavailable"}, status_code=502)
+
+
+def _field(corners: list[tuple[float, float]]) -> Field:
+    try:
+        return Field(corners)
+    except ValueError as error:
+        raise HTTPException(422, "invalid_field") from error
+
+
+def _require_satellite():
+    if settings.demo_mode:
+        raise HTTPException(503, "not_available_in_demo_mode")
+
 
 @app.get("/")
-async def root():
-    return {"message": "Hello World"}
+def root():
+    """Returns a health message."""
+    return {"message": "Labkence", "demo": settings.demo_mode}
+
+
+@app.get("/crops")
+def list_crops():
+    """Lists the crops that can be analyzed."""
+    return [
+        {
+            "id": crop.id,
+            "name": {"es": crop.name_es, "en": crop.name_en},
+            "emoji": crop.emoji,
+            "planting_month": crop.planting_month,
+        }
+        for crop in CROPS.values()
+    ]
+
+
+@app.post("/analysis")
+def analyze(request: AnalysisRequest):
+    """Reports a field's water use over the last 12 complete months."""
+    crop = CROPS.get(request.crop)
+    if crop is None:
+        raise HTTPException(422, "unknown_crop")
+    if request.planting_month is not None:
+        crop = dataclasses.replace(crop, planting_month=request.planting_month)
+    field = _field([(c.lat, c.lng) for c in request.corners])
+    try:
+        report = analyzer.analyze(field, crop, datetime.date.today())
+    except sources.NoDataError as error:
+        raise HTTPException(404, "no_clear_images") from error
+    return {
+        "demo": settings.demo_mode,
+        "model": None if settings.demo_mode else settings.et_model,
+        **report,
+    }
+
 
 @app.get("/get-image/{lat}/{lon}")
-async def get_image(lat: float, lon: float):
-    try:
-        image_data = retriever.get_ee_image(lat, lon)
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
-            temp_file.write(image_data)
-            temp_file_path = temp_file.name
+def get_image(lat: float, lon: float):
+    """Returns a satellite picture around a point."""
+    _require_satellite()
+    return Response(images.around_point(lat, lon), media_type="image/png")
 
-        # Return the image file
-        return FileResponse(temp_file_path, media_type="image/png", filename="earth_engine_image.png")
-        # return get_ee_image(lat, lon)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An error occurred: {str(e)}")
-
-@app.get("/get-asd/")
-async def get_asd():
-    try:
-        image_data = retriever.get_asd()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
-            # temp_file.write(image_data)
-            temp_file_path = temp_file.name
-
-        # Return the image file
-        return FileResponse(temp_file_path, media_type="image/tiff", filename=image_data)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An error occurred: {str(e)}")
-    
 
 @app.get("/get-polygon-image/{x1}/{y1}/{x2}/{y2}/{x3}/{y3}/{x4}/{y4}")
-async def get_polygon_image(
-            x1: float, y1: float,
-            x2: float, y2: float,
-            x3: float, y3: float,
-            x4: float, y4: float):
-    try:
-        image_data = retriever.get_polygon_image(x1, y1, x2, y2, x3, y3, x4, y4)
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
-            temp_file.write(image_data)
-            temp_file_path = temp_file.name
-
-        # Return the image file
-        return FileResponse(temp_file_path, media_type="image/png", filename="earth_engine_image.png")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An error occurred: {str(e)}")
+def get_polygon_image(
+    x1: float, y1: float, x2: float, y2: float,
+    x3: float, y3: float, x4: float, y4: float,
+):
+    """Returns a satellite picture of a field (x is longitude)."""
+    _require_satellite()
+    field = _field([(y1, x1), (y2, x2), (y3, x3), (y4, x4)])
+    return Response(images.of_field(field), media_type="image/png")
