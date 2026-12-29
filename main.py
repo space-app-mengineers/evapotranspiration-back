@@ -3,9 +3,10 @@
 import dataclasses
 import datetime
 import logging
+import time
 
 import ee
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import pydantic
@@ -16,6 +17,7 @@ from labkence.analyzer import WaterUseAnalyzer
 from labkence.config import Settings
 from labkence.crops import CROPS
 from labkence.field import Field
+from labkence.rate_limit import RateLimiter
 
 logger = logging.getLogger("uvicorn.error")
 settings = Settings.from_env()
@@ -23,10 +25,15 @@ settings = Settings.from_env()
 if settings.demo_mode:
     source = sources.DemoSource()
 else:
-    ee.Initialize(project=settings.ee_project)
+    key = settings.ee_service_account_key
+    ee.Initialize(
+        ee.ServiceAccountCredentials(key_data=key) if key else "persistent",
+        project=settings.ee_project,
+    )
     source = sources.EarthEngineSource(models.MODELS[settings.et_model]())
 analyzer = WaterUseAnalyzer(source)
 images = sources.SatelliteImageRetriever()
+rate_limiter = RateLimiter()
 
 app = FastAPI(title="Labkence")
 app.add_middleware(
@@ -67,6 +74,14 @@ def _field(corners: list[tuple[float, float]]) -> Field:
         raise HTTPException(422, "invalid_field") from error
 
 
+def _limit_rate(request: Request):
+    # Render's proxy, Cloudflare, sets this header. Without it, everyone behind
+    # a proxy shares one limit, which is still safe.
+    visitor = request.headers.get("cf-connecting-ip", request.client.host)
+    if not rate_limiter.allow(visitor, time.monotonic()):
+        raise HTTPException(429, "too_many_requests")
+
+
 def _require_satellite():
     if settings.demo_mode:
         raise HTTPException(503, "not_available_in_demo_mode")
@@ -92,7 +107,7 @@ def list_crops():
     ]
 
 
-@app.post("/analysis")
+@app.post("/analysis", dependencies=[Depends(_limit_rate)])
 def analyze(request: AnalysisRequest):
     """Reports a field's water use over the last 12 complete months."""
     crop = CROPS.get(request.crop)
@@ -112,14 +127,17 @@ def analyze(request: AnalysisRequest):
     }
 
 
-@app.get("/get-image/{lat}/{lon}")
+@app.get("/get-image/{lat}/{lon}", dependencies=[Depends(_limit_rate)])
 def get_image(lat: float, lon: float):
     """Returns a satellite picture around a point."""
     _require_satellite()
     return Response(images.around_point(lat, lon), media_type="image/png")
 
 
-@app.get("/get-polygon-image/{x1}/{y1}/{x2}/{y2}/{x3}/{y3}/{x4}/{y4}")
+@app.get(
+    "/get-polygon-image/{x1}/{y1}/{x2}/{y2}/{x3}/{y3}/{x4}/{y4}",
+    dependencies=[Depends(_limit_rate)],
+)
 def get_polygon_image(
     x1: float, y1: float, x2: float, y2: float,
     x3: float, y3: float, x4: float, y4: float,

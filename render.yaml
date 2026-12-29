@@ -1,0 +1,34 @@
+# Deploys the backend and the frontend together: Render dashboard > New > Blueprint.
+# If Render gives a service another address, update both URLs below.
+services:
+  - type: web
+    name: labkence-api
+    runtime: python
+    plan: free
+    branch: v2
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.15
+      - key: ET_MODEL
+        value: tseb
+      - key: CORS_ORIGINS
+        value: https://labkence.onrender.com
+      # Render asks for these two when the Blueprint is created.
+      - key: EE_PROJECT
+        sync: false
+      - key: EE_SERVICE_ACCOUNT_KEY
+        sync: false
+
+  - type: web
+    name: labkence
+    runtime: static
+    repo: https://github.com/space-app-mengineers/evapotranspiration-front
+    branch: v2
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./out
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        value: https://labkence-api.onrender.com

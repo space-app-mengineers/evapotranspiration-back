@@ -91,6 +91,7 @@ Where:
     | --- | --- |
     | `DEMO_MODE` | `true` serves synthetic data, without an Earth Engine account |
     | `EE_PROJECT` | Google Cloud project registered for Earth Engine |
+    | `EE_SERVICE_ACCOUNT_KEY` | JSON key of a service account, only for servers |
     | `ET_MODEL` | `tseb` (default) or `energy_balance` |
     | `CORS_ORIGINS` | Frontend URLs allowed to call the API, separated by commas |
 
@@ -108,6 +109,23 @@ Where:
     - `POST /analysis` - Monthly water use, crop need and heatmap of a field
     - `GET /get-image/{lat}/{lon}` - Satellite picture around a point
     - `GET /get-polygon-image/{x1}/{y1}/.../{x4}/{y4}` - Satellite picture of a field
+
+### Deploying to Render
+
+`render.yaml` deploys this repository and the frontend, on Render's free tier.
+
+1. In Google Cloud, in the project registered for Earth Engine, create a service
+   account with the roles *Earth Engine Resource Viewer* and *Service Usage
+   Consumer*, and download a JSON key. Never commit it.
+2. Push both repositories and give Render access to them.
+3. In Render, choose *New > Blueprint* and this repository. Paste the project ID
+   in `EE_PROJECT` and the content of the JSON key in `EE_SERVICE_ACCOUNT_KEY`.
+4. If the addresses are not `labkence.onrender.com` and
+   `labkence-api.onrender.com`, correct them in `render.yaml`.
+
+The free backend sleeps after 15 minutes without use and takes about a minute to
+wake up. Each visitor can make 30 analyses per hour, and all of them together 500
+per day. The limits are in `labkence/rate_limit.py`.
 
 ### Models
 

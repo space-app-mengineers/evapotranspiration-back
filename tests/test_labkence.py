@@ -17,10 +17,16 @@ from labkence.analyzer import WaterUseAnalyzer
 from labkence.config import Settings
 from labkence.crops import CROPS
 from labkence.field import Field
+from labkence.rate_limit import RateLimiter
 
 SQUARE = [(-35.13, -71.27), (-35.13, -71.266), (-35.134, -71.266),
           (-35.134, -71.27)]
 client = TestClient(main.app)
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limit(monkeypatch):
+    monkeypatch.setattr(main, "rate_limiter", RateLimiter())
 
 
 def _body(corners=SQUARE, crop="tomato"):
@@ -162,6 +168,35 @@ def test_planting_month_is_ignored_by_evergreen_crops():
 def test_invalid_planting_month_is_rejected(month):
     body = _body() | {"planting_month": month}
     assert client.post("/analysis", json=body).status_code == 422
+
+
+def test_rate_limit_per_visitor_and_day():
+    limiter = RateLimiter(per_visitor_hour=2, per_day=4)
+    assert [limiter.allow("a", now) for now in (0, 1, 2)] == [True, True, False]
+    assert limiter.allow("b", 3)
+    assert limiter.allow("a", 3601)  # The first request is over an hour old.
+    assert not limiter.allow("c", 3602)  # The day is full.
+    assert limiter.allow("c", 86_401)
+
+
+def test_rate_limited_response(monkeypatch):
+    monkeypatch.setattr(main, "rate_limiter", RateLimiter(per_visitor_hour=1))
+    headers = {"cf-connecting-ip": "1.1.1.1", "Origin": "http://localhost:3000"}
+    assert client.post(
+        "/analysis", json=_body(), headers=headers).status_code == 200
+    blocked = client.post("/analysis", json=_body(), headers=headers)
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == "too_many_requests"
+    # Without this header the browser hides the reason from the page.
+    assert "access-control-allow-origin" in blocked.headers
+    headers["cf-connecting-ip"] = "2.2.2.2"
+    assert client.post(
+        "/analysis", json=_body(), headers=headers).status_code == 200
+
+
+def test_service_account_key_is_not_printed():
+    settings = Settings(ee_project="p", ee_service_account_key="secret")
+    assert "secret" not in repr(settings)
 
 
 def test_unknown_crop_and_bad_model():
