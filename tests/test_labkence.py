@@ -1,6 +1,7 @@
 """Tests that need no Earth Engine credentials."""
 
 import datetime
+import io
 import os
 
 from geeet import solar
@@ -203,3 +204,14 @@ def test_unknown_crop_and_bad_model():
     assert client.post("/analysis", json=_body(crop="x")).status_code == 422
     with pytest.raises(ValueError):
         Settings(et_model="x", demo_mode=True)
+
+
+def test_reads_downloads_with_many_bands():
+    names = [f"{i}_LC08_233085_20260101_surface_pressure" for i in range(600)]
+    pixels = np.zeros((2, 3), dtype=[(name, "<f4") for name in names])
+    pixels[names[7]] = 5
+    content = io.BytesIO()
+    np.save(content, pixels)
+    data = sources.read_pixels(content.getvalue())
+    assert data.shape == (600, 2, 3)
+    assert (data[7] == 5).all() and data.sum() == 30

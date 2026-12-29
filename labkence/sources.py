@@ -4,6 +4,7 @@ import abc
 from concurrent import futures
 import datetime
 import functools
+import io
 import math
 
 import ee
@@ -17,6 +18,14 @@ from labkence.crops import Crop
 from labkence.field import Field
 
 DailySeries = dict[datetime.date, float]
+
+
+def read_pixels(content: bytes) -> np.ndarray:
+    """Reads an NPY file from Earth Engine as (bands, rows, columns)."""
+    # The header names every band. Where satellite passes overlap, there are
+    # enough images to exceed numpy's default limit of 10,000 characters.
+    pixels = np.load(io.BytesIO(content), max_header_size=200_000)
+    return np.stack([pixels[name] for name in pixels.dtype.names])
 
 
 class NoDataError(Exception):
@@ -132,10 +141,10 @@ class EarthEngineSource(EtSource):
 
         south, west, north, east = field.bounds
         rows, cols = field.grid_shape
-        pixels = ee.data.computePixels(
+        content = ee.data.computePixels(
             {
                 "expression": stack.unmask(self._NO_DATA, False),
-                "fileFormat": "NUMPY_NDARRAY",
+                "fileFormat": "NPY",
                 "grid": {
                     "dimensions": {"width": cols, "height": rows},
                     "affineTransform": {
@@ -150,7 +159,7 @@ class EarthEngineSource(EtSource):
                 },
             }
         )
-        data = np.stack([pixels[name] for name in pixels.dtype.names])
+        data = read_pixels(content)
         data = data.reshape(-1, len(self._BANDS), rows, cols).astype(float)
         data[data == self._NO_DATA] = np.nan
         is_image = np.isfinite(data[:, self._BANDS.index("day"), 0, 0])
